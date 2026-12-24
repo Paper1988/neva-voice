@@ -16,6 +16,22 @@ class VoiceEngine:
         self.model = load_model(model_path=MODEL)
         mx.eval(self.model.parameters())
 
+        self._prepare_reference()
+
+    def _prepare_reference(self) -> None:
+        options = self.model._v5_options({})
+
+        self.ref_latent, self.ref_mask = (
+            self.model._v5_encode_reference(
+                [str(REFERENCE)],
+                max_ref_seconds=self.model.config.ref_max_seconds,
+                normalize_db=options["ref_normalize_db"],
+                ensure_max=bool(options["ref_ensure_max"]),
+            )
+        )
+
+        mx.eval(self.ref_latent, self.ref_mask)
+
     def generate(
         self,
         text: str,
@@ -35,7 +51,8 @@ class VoiceEngine:
         success = generate_audio(
             text=text,
             model=self.model,
-            ref_audio=str(REFERENCE),
+            ref_latent=self.ref_latent,
+            ref_mask=self.ref_mask,
             lang_code="ja",
             instruct=instruct,
             output_path=str(output.parent),
