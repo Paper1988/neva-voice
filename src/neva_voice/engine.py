@@ -1,22 +1,40 @@
+
 from pathlib import Path
 
 import mlx.core as mx
 from mlx_audio.tts.generate import generate_audio, load_model
 
+
 ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = ROOT / "voices/references/frost.wav"
 MODEL = "mlx-community/Irodori-TTS-v5-Small-fp16"
 
+DEFAULT_CACHE_LIMIT = 1024**3
+
 
 class VoiceEngine:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        compile_velocity: bool = True,
+        cache_limit: int | None = DEFAULT_CACHE_LIMIT,
+    ) -> None:
         if not REFERENCE.is_file():
             raise FileNotFoundError(REFERENCE)
+
+        if cache_limit is not None:
+            if cache_limit < 0:
+                raise ValueError("Cache limit cannot be negative.")
+
+            mx.set_cache_limit(cache_limit)
 
         self.model = load_model(model_path=MODEL)
         mx.eval(self.model.parameters())
 
         self._prepare_reference()
+
+        if compile_velocity:
+            self._compile_velocity()
 
     def _prepare_reference(self) -> None:
         options = self.model._v5_options({})
@@ -32,6 +50,15 @@ class VoiceEngine:
 
         mx.eval(self.ref_latent, self.ref_mask)
 
+    def _compile_velocity(self) -> None:
+        dit = self.model.model
+
+        dit.velocity = mx.compile(
+            dit.velocity,
+            inputs=dit.state,
+            shapeless=False,
+        )
+
     def generate(
         self,
         text: str,
@@ -39,14 +66,17 @@ class VoiceEngine:
         instruct: str | None = None,
     ) -> Path:
         if not text.strip():
-            raise ValueError("Text cannot be empty")
+            raise ValueError("Text cannot be empty.")
 
         output = output.expanduser().resolve()
 
         if output.suffix.lower() != ".wav":
-            raise ValueError("Output must be a WAV file")
+            raise ValueError("Output must be a WAV file.")
 
-        output.parent.mkdir(parents=True, exist_ok=True)
+        output.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
 
         success = generate_audio(
             text=text,
@@ -63,6 +93,6 @@ class VoiceEngine:
         )
 
         if not success or not output.is_file():
-            raise RuntimeError("Audio generation failed")
+            raise RuntimeError("Audio generation failed.")
 
         return output
