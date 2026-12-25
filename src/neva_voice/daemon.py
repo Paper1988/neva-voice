@@ -11,17 +11,30 @@ class RequestHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         try:
             request = json.loads(self.rfile.readline())
+            action = request.get("action", "generate")
 
-            output = self.server.engine.generate(
-                text=request["text"],
-                output=Path(request["output"]),
-                instruct=request.get("instruct"),
-            )
+            match action:
+                case "ping":
+                    response = {"success": True}
 
-            response = {
-                "success": True,
-                "output": str(output),
-            }
+                case "shutdown":
+                    response = {"success": True}
+                    self.server.stopping = True
+
+                case "generate":
+                    output = self.server.engine.generate(
+                        text=request["text"],
+                        output=Path(request["output"]),
+                        instruct=request.get("instruct"),
+                    )
+
+                    response = {
+                        "success": True,
+                        "output": str(output),
+                    }
+
+                case _:
+                    raise ValueError(f"Unknown action: {action}")
 
         except Exception as exc:
             response = {
@@ -30,13 +43,14 @@ class RequestHandler(socketserver.StreamRequestHandler):
             }
 
         self.wfile.write(
-            (json.dumps(response) + "\n").encode()
+            (json.dumps(response) + "\n").encode("utf-8")
         )
 
 
 class VoiceServer(socketserver.UnixStreamServer):
     def __init__(self, engine: VoiceEngine) -> None:
         self.engine = engine
+        self.stopping = False
         super().__init__(str(SOCKET_PATH), RequestHandler)
 
 
@@ -60,7 +74,8 @@ def main() -> None:
     try:
         SOCKET_PATH.chmod(0o600)
         print("Neva is ready.", flush=True)
-        server.serve_forever()
+        while not server.stopping:
+            server.handle_request()
 
     except KeyboardInterrupt:
         print("\nStopping Neva...")
