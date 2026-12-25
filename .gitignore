@@ -1,0 +1,27 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Build
+dist/
+build/
+*.egg-info/
+
+# Generated audio
+outputs/
+voices/
+*.wav
+*.log
+
+# Private voice references
+voices/
+
+# macOS
+.DS_Store
+
+# Environment
+.env
+.env.*
