@@ -121,18 +121,23 @@ class LifecycleStateTests(unittest.TestCase):
             with DaemonLock(path) as lock:
                 fd = lock.fileno()
                 proc = subprocess.Popen(
-                    [sys.executable, "-c",
-                     "import os,sys,time; from pathlib import Path; "
-                     "fd=int(sys.argv[1]); os.fstat(fd); "
-                     "p=Path(sys.argv[2]); "
-                     "exec('while not p.exists(): time.sleep(.01)'); os.close(fd)",
-                     str(fd), str(gate)],
+                    [
+                        sys.executable,
+                        "-c",
+                        (
+                            "import os,sys,time; from pathlib import Path; "
+                            "fd=int(sys.argv[1]); os.fstat(fd); "
+                            "p=Path(sys.argv[2]); "
+                            "exec('while not p.exists(): time.sleep(.01)'); os.close(fd)"
+                        ),
+                        str(fd),
+                        str(gate),
+                    ],
                     pass_fds=(fd,),
                 )
             try:
-                with self.assertRaises(LockBusyError):
-                    with DaemonLock(path):
-                        self.fail("Parent close released child's lifetime lock")
+                with self.assertRaises(LockBusyError), DaemonLock(path):
+                    self.fail("Parent close released child's lifetime lock")
             finally:
                 gate.touch()
                 proc.wait(timeout=5)
@@ -193,9 +198,8 @@ class LifecycleStateTests(unittest.TestCase):
             calls = []
 
             def assert_locked():
-                with self.assertRaises(LockBusyError):
-                    with DaemonLock(service.service_lock):
-                        self.fail("Management lock was released during restart")
+                with self.assertRaises(LockBusyError), DaemonLock(service.service_lock):
+                    self.fail("Management lock was released during restart")
 
             def stop(deadline):
                 assert_locked()

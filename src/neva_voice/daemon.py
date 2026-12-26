@@ -226,11 +226,11 @@ def run_daemon(
                             if lifecycle.state == DaemonState.READY:
                                 print("Neva is ready.", flush=True)
 
-                        if lifecycle.state in (
-                            DaemonState.STOPPING, DaemonState.FAILED
+                        if (
+                            lifecycle.state in (DaemonState.STOPPING, DaemonState.FAILED)
+                            and not worker.is_alive
                         ):
-                            if not worker.is_alive:
-                                break
+                            break
 
                         # Keep control IPC reachable throughout initialization and drain.
                         server.handle_request()
