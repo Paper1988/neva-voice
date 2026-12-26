@@ -1,4 +1,3 @@
-
 import argparse
 from statistics import mean, median
 from time import perf_counter
@@ -6,7 +5,6 @@ from time import perf_counter
 import mlx.core as mx
 
 from neva_voice.engine import VoiceEngine
-
 
 parser = argparse.ArgumentParser()
 parser.add_argument(
@@ -90,11 +88,7 @@ for repeat in range(REPEATS):
         cache_history.append(cache)
         peak_history.append(peak)
 
-        print(
-            f"{elapsed:.3f}s | "
-            f"Cache: {cache:.3f} GB | "
-            f"Peak: {peak:.3f} GB"
-        )
+        print(f"{elapsed:.3f}s | Cache: {cache:.3f} GB | Peak: {peak:.3f} GB")
 
 print("\n=== Summary ===")
 print(f"Mean:          {mean(times):.3f}s")

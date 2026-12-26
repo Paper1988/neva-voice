@@ -16,6 +16,4 @@ with cProfile.Profile() as profiler:
         Path("/tmp/profile.wav"),
     )
 
-pstats.Stats(profiler).strip_dirs().sort_stats(
-    "cumulative"
-).print_stats(30)
+pstats.Stats(profiler).strip_dirs().sort_stats("cumulative").print_stats(30)

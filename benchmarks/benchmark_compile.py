@@ -6,7 +6,6 @@ import numpy as np
 
 from neva_voice.engine import VoiceEngine
 
-
 engine = VoiceEngine(compile_velocity=False, cache_limit=None)
 dit = engine.model.model
 
@@ -76,9 +75,7 @@ try:
 
     print("\n=== Performance ===")
 
-    improvement = (
-        1 - mean(compiled) / mean(baseline)
-    ) * 100
+    improvement = (1 - mean(compiled) / mean(baseline)) * 100
 
     print(f"Baseline: {mean(baseline):.3f}s")
     print(f"Compiled: {mean(compiled):.3f}s")
@@ -92,10 +89,7 @@ try:
     if original_audio.shape == compiled_audio.shape:
         diff = np.abs(original_audio - compiled_audio)
 
-        print(
-            f"Exact match: "
-            f"{np.array_equal(original_audio, compiled_audio)}"
-        )
+        print(f"Exact match: {np.array_equal(original_audio, compiled_audio)}")
         print(f"Max error:  {diff.max():.10f}")
         print(f"Mean error: {diff.mean():.10f}")
     else:

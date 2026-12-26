@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import mlx.core as mx
 import numpy as np
 
-from neva_voice.engine import VoiceEngine, REFERENCE
+from neva_voice.engine import REFERENCE, VoiceEngine
 
 engine = VoiceEngine(compile_velocity=False, cache_limit=None)
 
@@ -24,16 +24,20 @@ with TemporaryDirectory() as tmp:
             "seed": 42,
         }
 
-        original = next(engine.model.generate(
-            **common,
-            ref_audio=str(REFERENCE),
-        ))
+        original = next(
+            engine.model.generate(
+                **common,
+                ref_audio=str(REFERENCE),
+            )
+        )
 
-        cached = next(engine.model.generate(
-            **common,
-            ref_latent=engine.ref_latent,
-            ref_mask=engine.ref_mask,
-        ))
+        cached = next(
+            engine.model.generate(
+                **common,
+                ref_latent=engine.ref_latent,
+                ref_mask=engine.ref_mask,
+            )
+        )
 
         mx.eval(original.audio, cached.audio)
 
