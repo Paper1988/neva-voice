@@ -7,6 +7,7 @@ from .protocol import (
     DEFAULT_WAIT_TIMEOUT,
     MAX_REQUEST_BYTES,
     Action,
+    DaemonState,
     ErrorCode,
     ProtocolError,
     validate_timeout,
@@ -22,6 +23,9 @@ class DaemonOfflineError(ConnectionError):
 
 
 class VoiceClient:
+    def __init__(self, socket_path: Path = SOCKET_PATH) -> None:
+        self.socket_path = socket_path
+
     def request(
         self,
         action: Action | str,
@@ -55,7 +59,7 @@ class VoiceClient:
             sock.settimeout(timeout)
 
             try:
-                sock.connect(str(SOCKET_PATH))
+                sock.connect(str(self.socket_path))
             except (
                 FileNotFoundError,
                 ConnectionRefusedError,
@@ -135,8 +139,32 @@ class VoiceClient:
         except OSError:
             return None
 
-    def shutdown(self) -> None:
-        self.request(Action.SHUTDOWN)
+    def lifecycle(self, timeout: float = 1.0) -> dict[str, Any]:
+        response = self.request(Action.PING, timeout=timeout)
+        try:
+            state = DaemonState(response["state"])
+            instance_id = response["instance_id"]
+            pid = response["pid"]
+        except (KeyError, ValueError, TypeError) as exc:
+            raise ProtocolError(
+                ErrorCode.INTERNAL_ERROR, "Invalid daemon lifecycle response."
+            ) from exc
+        if (
+            state == DaemonState.OFFLINE
+            or not isinstance(instance_id, str)
+            or not instance_id
+            or type(pid) is not int
+            or pid <= 0
+        ):
+            raise ProtocolError(
+                ErrorCode.INTERNAL_ERROR, "Invalid daemon lifecycle response."
+            )
+        return response
+
+    def shutdown(
+        self, instance_id: str | None = None, *, timeout: float = DEFAULT_WAIT_TIMEOUT
+    ) -> None:
+        self.request(Action.SHUTDOWN, timeout=timeout, instance_id=instance_id)
 
     def generate(
         self,
@@ -154,8 +182,8 @@ class VoiceClient:
 
         return Path(response["output"])
 
-    def status(self) -> dict[str, Any]:
-        return self.request(Action.STATUS)
+    def status(self, timeout: float = DEFAULT_WAIT_TIMEOUT) -> dict[str, Any]:
+        return self.request(Action.STATUS, timeout=timeout)
 
     def submit(
         self,

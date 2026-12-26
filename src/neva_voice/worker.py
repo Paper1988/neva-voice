@@ -28,7 +28,7 @@ class InferenceWorker:
         self._queue = queue
 
         self._ready = Event()
-        self._startup_error: Exception | None = None
+        self._startup_error: BaseException | None = None
 
         self._thread = Thread(
             target=self._run,
@@ -36,8 +36,10 @@ class InferenceWorker:
             daemon=False,
         )
 
-    def start(self) -> None:
+    def start(self, *, wait: bool = True) -> None:
         self._thread.start()
+        if not wait:
+            return
         self._ready.wait()
 
         if self._startup_error is not None:
@@ -52,6 +54,14 @@ class InferenceWorker:
         self._thread.join()
 
     @property
+    def initialization_finished(self) -> bool:
+        return self._ready.is_set()
+
+    @property
+    def startup_error(self) -> BaseException | None:
+        return self._startup_error if self.initialization_finished else None
+
+    @property
     def is_alive(self) -> bool:
         return self._thread.is_alive()
 
@@ -59,7 +69,7 @@ class InferenceWorker:
         try:
             engine = self._engine_factory()
 
-        except Exception as exc:
+        except BaseException as exc:
             logger.exception("Inference engine initialization failed.")
 
             self._startup_error = exc

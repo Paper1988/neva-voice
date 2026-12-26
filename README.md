@@ -80,6 +80,21 @@ uv run neva-voice stop
 
 The daemon finishes accepted inference tasks before shutting down.
 
+The IPC control socket is available before the inference engine is initialized.
+A reachable daemon is not necessarily ready to accept generation requests.
+The lifecycle states are `starting`, `ready`, `stopping`, and `failed`;
+`offline` is determined by the service manager. Only `ready` accepts new tasks.
+`ping` reports IPC reachability, while `VoiceClient.lifecycle()` also returns
+the daemon state, PID, and a unique instance ID.
+
+Stopping during initialization waits for it to return and then exits without
+becoming ready. If `start` times out, the daemon continues initializing; use
+`status` or `stop` to manage it. Start, stop, and restart operations are
+coordinated by a separate management lock; the daemon lock covers the entire
+process lifetime including socket cleanup. Lock files are intentionally retained.
+
+Before switching from v0.4.0, stop the old daemon using its original CLI.
+
 ### Speech Generation
 
 Generate and play speech:
@@ -264,6 +279,8 @@ IPC failures include structured error codes.
 | `TASK_NOT_FOUND` | Task does not exist or has expired |
 | `QUEUE_FULL` | Pending task capacity has been reached |
 | `QUEUE_CLOSED` | The queue is no longer accepting tasks |
+| `SERVICE_NOT_READY` | The daemon is not ready to accept generation |
+| `INSTANCE_MISMATCH` | Shutdown targeted a different daemon instance |
 | `TIMEOUT` | An operation exceeded its wait timeout |
 | `GENERATION_FAILED` | Speech generation did not complete successfully |
 | `INTERNAL_ERROR` | Unexpected server or protocol failure |
@@ -351,7 +368,9 @@ uv run python -m unittest discover \
     -s tests -p "test_lifecycle.py" -v
 ```
 
-Lifecycle tests manage the daemon directly and leave it stopped after completion.
+Lifecycle tests use an isolated temporary service directory and a mock engine.
+They do not stop or modify your normal daemon. Unix socket integration tests
+require an environment that permits local Unix domain sockets.
 
 ## Benchmarks
 
@@ -398,7 +417,7 @@ uv run python benchmarks/benchmark_cache_limit.py --limit 1
 - Compiled inference is not numerically identical to uncompiled inference.
 - The inference engine depends on internal Irodori-TTS APIs.
 - Voice reference assets must be configured separately.
-- Stale sockets are recovered during startup, but stopping a stale daemon may fail.
+- Graceful stopping cannot forcibly interrupt a hung native inference or model initialization.
 - The current service manager is designed for macOS.
 
 ## Project Neva

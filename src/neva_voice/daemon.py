@@ -1,30 +1,29 @@
+import argparse
 import json
 import logging
-import os
-import socket
 import socketserver
-import stat
+from collections.abc import Callable
 from pathlib import Path
-from threading import Thread
 
-from .engine import VoiceEngine
+from .lifecycle import DaemonLifecycle
 from .lock import DaemonLock
 from .protocol import (
     DEFAULT_WAIT_TIMEOUT,
     MAX_REQUEST_BYTES,
     SOCKET_READ_TIMEOUT,
     Action,
+    DaemonState,
     ErrorCode,
     ProtocolError,
     decode_request,
 )
+from .runtime import cleanup_stale_socket, unlink_owned_socket
 from .task_queue import TaskNotFoundError, TaskQueue
-from .worker import InferenceWorker
+from .worker import InferenceWorker, SpeechEngine
 
 logger = logging.getLogger(__name__)
 
 SOCKET_PATH = Path.home() / ".neva-voice" / "daemon.sock"
-LOCK_PATH = SOCKET_PATH.parent / "daemon.lock"
 
 
 class RequestHandler(socketserver.StreamRequestHandler):
@@ -83,18 +82,19 @@ class RequestHandler(socketserver.StreamRequestHandler):
             case Action.PING:
                 return {
                     "success": True,
-                    "pid": os.getpid(),
+                    **server.lifecycle.snapshot(),
                 }
 
             case Action.STATUS:
                 return {
                     "success": True,
+                    **server.lifecycle.snapshot(),
                     "stats": queue.stats(),
                     "worker_alive": server.worker.is_alive,
                 }
 
             case Action.SUBMIT:
-                task = queue.submit(
+                task = server.lifecycle.submit(
                     text=request["text"],
                     output=Path(request["output"]),
                     instruct=request["instruct"],
@@ -129,7 +129,7 @@ class RequestHandler(socketserver.StreamRequestHandler):
                 }
 
             case Action.GENERATE:
-                task = queue.submit(
+                task = server.lifecycle.submit(
                     text=request["text"],
                     output=Path(request["output"]),
                     instruct=request["instruct"],
@@ -152,13 +152,7 @@ class RequestHandler(socketserver.StreamRequestHandler):
                 }
 
             case Action.SHUTDOWN:
-                queue.close()
-
-                Thread(
-                    target=server.shutdown,
-                    name="neva-shutdown",
-                    daemon=True,
-                ).start()
+                server.lifecycle.stop(request.get("instance_id"))
 
                 return {"success": True}
 
@@ -177,91 +171,107 @@ class VoiceServer(
 
     def __init__(
         self,
-        queue: TaskQueue,
+        lifecycle: DaemonLifecycle,
         worker: InferenceWorker,
+        socket_path: Path,
     ) -> None:
-        self.queue = queue
+        self.lifecycle = lifecycle
+        self.queue = lifecycle.queue
         self.worker = worker
+        self.timeout = 0.1
 
-        super().__init__(
-            str(SOCKET_PATH),
-            RequestHandler,
-        )
+        super().__init__(str(socket_path), RequestHandler, bind_and_activate=False)
 
 
-def cleanup_stale_socket() -> None:
-    try:
-        mode = SOCKET_PATH.lstat().st_mode
-    except FileNotFoundError:
-        return
+def create_engine() -> SpeechEngine:
+    # Keep MLX imports and model initialization out of the IPC control plane.
+    from .engine import VoiceEngine
 
-    if not stat.S_ISSOCK(mode):
-        raise RuntimeError(f"Refusing to remove non-socket file: {SOCKET_PATH}")
-
-    with socket.socket(
-        socket.AF_UNIX,
-        socket.SOCK_STREAM,
-    ) as sock:
-        sock.settimeout(1.0)
-
-        try:
-            sock.connect(str(SOCKET_PATH))
-        except ConnectionRefusedError:
-            SOCKET_PATH.unlink(missing_ok=True)
-        except FileNotFoundError:
-            return
-        else:
-            raise RuntimeError("Another daemon is already listening.")
+    return VoiceEngine()
 
 
-def main() -> None:
-    logging.basicConfig(
-        level=logging.WARNING,
-        format=("%(asctime)s [%(levelname)s] %(name)s: %(message)s"),
-    )
-
-    with DaemonLock(LOCK_PATH):
-        cleanup_stale_socket()
-
+def run_daemon(
+    engine_factory: Callable[[], SpeechEngine] = create_engine,
+    *,
+    socket_path: Path = SOCKET_PATH,
+    inherited_fd: int | None = None,
+    instance_id: str | None = None,
+) -> None:
+    with DaemonLock(socket_path.parent / "daemon.lock", inherited_fd=inherited_fd):
+        cleanup_stale_socket(socket_path)
         queue = TaskQueue()
-        worker = InferenceWorker(
-            VoiceEngine,
-            queue,
-        )
-
-        print(
-            "Loading Neva's voice...",
-            flush=True,
-        )
-
-        worker.start()
-
-        owns_socket = False
+        lifecycle = DaemonLifecycle(queue, instance_id)
+        worker = InferenceWorker(engine_factory, queue)
+        socket_info = None
+        worker_started = False
+        initialization_reported = False
 
         try:
-            with VoiceServer(queue, worker) as server:
-                owns_socket = True
-
-                SOCKET_PATH.chmod(0o600)
-
-                print(
-                    "Neva is ready.",
-                    flush=True,
-                )
+            with VoiceServer(lifecycle, worker, socket_path) as server:
+                server.server_bind()
+                socket_info = socket_path.lstat()
+                socket_path.chmod(0o600)
+                server.server_activate()
+                print("Loading Neva's voice...", flush=True)
+                worker.start(wait=False)
+                worker_started = True
 
                 try:
-                    server.serve_forever(poll_interval=0.1)
-                except KeyboardInterrupt:
-                    print("\nStopping Neva...")
-                finally:
-                    queue.close()
+                    while True:
+                        if (
+                            worker.initialization_finished and not initialization_reported
+                        ):
+                            initialization_reported = True
+                            lifecycle.finish_initialization(worker.startup_error)
+                            if lifecycle.state == DaemonState.READY:
+                                print("Neva is ready.", flush=True)
 
+                        if lifecycle.state in (
+                            DaemonState.STOPPING, DaemonState.FAILED
+                        ):
+                            if not worker.is_alive:
+                                break
+
+                        # Keep control IPC reachable throughout initialization and drain.
+                        server.handle_request()
+                except KeyboardInterrupt:
+                    print("\nStopping Neva...", flush=True)
+                    lifecycle.stop()
+                finally:
+                    if lifecycle.state != DaemonState.FAILED:
+                        lifecycle.stop()
+                    else:
+                        queue.close()
+                    worker.stop()
+                    worker_started = False
+
+            if worker.startup_error is not None:
+                raise RuntimeError(
+                    "Inference worker initialization failed."
+                ) from worker.startup_error
         finally:
-            try:
+            if worker_started:
                 worker.stop()
-            finally:
-                if owns_socket:
-                    SOCKET_PATH.unlink(missing_ok=True)
+            if socket_info is not None:
+                unlink_owned_socket(socket_path, socket_info)
+
+
+def main(engine_factory: Callable[[], SpeechEngine] = create_engine) -> None:
+    logging.basicConfig(
+        level=logging.WARNING,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--socket-path", type=Path, default=SOCKET_PATH)
+    parser.add_argument("--lock-fd", type=int)
+    parser.add_argument("--instance-id")
+    args = parser.parse_args()
+    run_daemon(
+        engine_factory,
+        socket_path=args.socket_path,
+        inherited_fd=args.lock_fd,
+        instance_id=args.instance_id,
+    )
 
 
 if __name__ == "__main__":

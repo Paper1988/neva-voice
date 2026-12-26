@@ -24,6 +24,14 @@ class Action(StrEnum):
     SHUTDOWN = "shutdown"
 
 
+class DaemonState(StrEnum):
+    OFFLINE = "offline"
+    STARTING = "starting"
+    READY = "ready"
+    STOPPING = "stopping"
+    FAILED = "failed"
+
+
 class ErrorCode(StrEnum):
     INVALID_REQUEST = "INVALID_REQUEST"
     REQUEST_TOO_LARGE = "REQUEST_TOO_LARGE"
@@ -31,6 +39,8 @@ class ErrorCode(StrEnum):
     TASK_NOT_FOUND = "TASK_NOT_FOUND"
     QUEUE_FULL = "QUEUE_FULL"
     QUEUE_CLOSED = "QUEUE_CLOSED"
+    SERVICE_NOT_READY = "SERVICE_NOT_READY"
+    INSTANCE_MISMATCH = "INSTANCE_MISMATCH"
     TIMEOUT = "TIMEOUT"
     GENERATION_FAILED = "GENERATION_FAILED"
     INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -149,6 +159,11 @@ def validate_request(
                 )
 
             validated["instruct"] = instruct
+
+        case Action.SHUTDOWN:
+            instance_id = request.get("instance_id")
+            if instance_id is not None:
+                validated["instance_id"] = validate_string(instance_id, "instance_id")
 
         case Action.GET | Action.WAIT | Action.CANCEL:
             validated["task_id"] = validate_string(
