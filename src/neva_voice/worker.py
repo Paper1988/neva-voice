@@ -23,9 +23,12 @@ class InferenceWorker:
         self,
         engine_factory: Callable[[], SpeechEngine],
         queue: TaskQueue,
+        *,
+        on_failure: Callable[[str], None] | None = None,
     ) -> None:
         self._engine_factory = engine_factory
         self._queue = queue
+        self._on_failure = on_failure if on_failure is not None else queue.abort
 
         self._ready = Event()
         self._startup_error: BaseException | None = None
@@ -80,6 +83,15 @@ class InferenceWorker:
         finally:
             self._ready.set()
 
+        try:
+            self._process_tasks(engine)
+        except BaseException as exc:
+            reason = f"Inference worker exited unexpectedly ({type(exc).__name__})."
+            # Publish the failure before logging so admission closes promptly.
+            self._on_failure(reason)
+            logger.exception("Inference worker exited unexpectedly.")
+
+    def _process_tasks(self, engine: SpeechEngine) -> None:
         while True:
             task = self._queue.take()
 

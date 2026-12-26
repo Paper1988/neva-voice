@@ -219,6 +219,22 @@ class TaskQueue:
             self._closed = True
             self._condition.notify_all()
 
+    def abort(self, error: str) -> None:
+        """Close admission and fail all unfinished tasks after worker loss."""
+        with self._condition:
+            self._closed = True
+            active = [
+                task
+                for task in self._tasks.values()
+                if task.status not in TERMINAL_STATUSES
+            ]
+            self._pending.clear()
+
+            # _finish may evict terminal history; take a snapshot first.
+            for task in active:
+                self._finish(task, TaskStatus.FAILED, error)
+            self._condition.notify_all()
+
     def wait(
         self,
         task_id: str,

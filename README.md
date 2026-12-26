@@ -95,6 +95,14 @@ process lifetime including socket cleanup. Lock files are intentionally retained
 
 Before switching from v0.4.0, stop the old daemon using its original CLI.
 
+A regular task error does not stop the inference worker. If the worker exits
+unexpectedly, all running and pending tasks become failed, and new generation
+requests are rejected. The daemon remains reachable in the `failed` state for
+status, task history and shutdown; use `restart` to create a new instance.
+Status and lifecycle responses include a `failure_reason` field (null when
+no daemon failure has been recorded). Initialization failures still exit and
+clean up automatically. Task history is not persisted across restarts.
+
 ### Speech Generation
 
 Generate and play speech:
@@ -228,6 +236,7 @@ stateDiagram-v2
     [*] --> Pending
     Pending --> Running
     Pending --> Cancelled
+    Pending --> Failed: worker lost
     Running --> Completed
     Running --> Failed
     Completed --> [*]
@@ -240,7 +249,7 @@ stateDiagram-v2
 | Pending | Waiting in the inference queue |
 | Running | Currently being processed |
 | Completed | Audio generation succeeded |
-| Failed | Audio generation failed |
+| Failed | Audio generation failed or the worker became unavailable |
 | Cancelled | Cancelled before inference started |
 
 Completed, failed, and cancelled tasks are terminal states.
@@ -361,6 +370,13 @@ uv run python -m unittest discover \
     -s tests -p "test_concurrency.py" -v
 ```
 
+Run worker failure unit tests:
+
+```bash
+uv run python -m unittest discover \
+    -s tests -p "test_worker_failure.py" -v
+```
+
 Run daemon lifecycle tests:
 
 ```bash
@@ -418,6 +434,7 @@ uv run python benchmarks/benchmark_cache_limit.py --limit 1
 - The inference engine depends on internal Irodori-TTS APIs.
 - Voice reference assets must be configured separately.
 - Graceful stopping cannot forcibly interrupt a hung native inference or model initialization.
+- A native crash that terminates the entire process cannot preserve in-memory task history.
 - The current service manager is designed for macOS.
 
 ## Project Neva

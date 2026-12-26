@@ -292,6 +292,117 @@ class TaskQueueTests(unittest.TestCase):
 
         self.assert_consistent(queue)
 
+    def test_abort_preserves_terminal_tasks_and_fails_active_tasks(self) -> None:
+        queue = TaskQueue()
+        completed = self.submit(queue)
+        self.finish(queue)
+        cancelled = self.submit(queue)
+        queue.cancel(cancelled["id"])
+        failed = self.submit(queue)
+        queue.take()
+        queue.fail(failed["id"], "Original failure")
+        running = self.submit(queue)
+        queue.take()
+        pending = self.submit(queue)
+
+        queue.abort("Worker exited")
+
+        self.assertEqual(queue.get(completed["id"])["status"], "completed")
+        self.assertEqual(queue.get(cancelled["id"])["status"], "cancelled")
+        self.assertEqual(queue.get(failed["id"])["error"], "Original failure")
+        for task in (running, pending):
+            result = queue.get(task["id"])
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["error"], "Worker exited")
+            self.assertIsNotNone(result["finished_at"])
+        self.assertIsNone(queue.get(pending["id"])["started_at"])
+        self.assertIsNotNone(queue.get(running["id"])["started_at"])
+        self.assertIsNone(queue.take())
+        with self.assertRaisesRegex(RuntimeError, "Task queue is closed"):
+            self.submit(queue)
+        self.assertEqual(queue.stats()["failed"], 3)
+        self.assert_consistent(queue)
+
+        before = queue.stats()
+        queue.abort("Duplicate abort")
+        self.assertEqual(queue.stats(), before)
+        self.assertEqual(queue.get(running["id"])["error"], "Worker exited")
+
+    def test_abort_after_graceful_close(self) -> None:
+        queue = TaskQueue()
+        running = self.submit(queue)
+        queue.take()
+        pending = self.submit(queue)
+        queue.close()
+
+        queue.abort("Worker exited during drain")
+
+        self.assertEqual(queue.wait(running["id"])["status"], "failed")
+        self.assertEqual(queue.wait(pending["id"])["status"], "failed")
+        self.assertIsNone(queue.take())
+        self.assert_consistent(queue)
+
+    def test_abort_wakes_all_waiters_even_if_history_is_evicted(self) -> None:
+        queue = TaskQueue(max_history=1)
+        first = self.submit(queue)
+        queue.take()
+        second = self.submit(queue)
+        waiting = Event()
+        count = 0
+        original_wait_for = queue._condition.wait_for
+
+        def tracked_wait_for(predicate, timeout=None):
+            nonlocal count
+            count += 1
+            if count == 2:
+                waiting.set()
+            return original_wait_for(predicate, timeout=timeout)
+
+        with (
+            patch.object(queue._condition, "wait_for", side_effect=tracked_wait_for),
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            futures = [
+                pool.submit(queue.wait, task["id"], 5)
+                for task in (first, second)
+            ]
+            self.assertTrue(waiting.wait(timeout=5))
+            queue.abort("Worker exited")
+            for future in futures:
+                self.assertEqual(future.result(timeout=2)["status"], "failed")
+
+        with self.assertRaises(KeyError):
+            queue.get(first["id"])
+        self.assertEqual(queue.stats()["failed"], 2)
+        self.assertEqual(queue.stats()["history"], 1)
+        self.assert_consistent(queue)
+
+    def test_concurrent_abort_and_submission(self) -> None:
+        queue = TaskQueue()
+        barrier = Barrier(9)
+
+        def submit():
+            barrier.wait(timeout=5)
+            try:
+                return self.submit(queue)
+            except RuntimeError as exc:
+                self.assertEqual(str(exc), "Task queue is closed.")
+                return None
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(submit) for _ in range(8)]
+            barrier.wait(timeout=5)
+            queue.abort("Worker exited")
+            accepted = [future.result(timeout=2) for future in futures]
+
+        for task in accepted:
+            if task is not None:
+                self.assertEqual(queue.get(task["id"])["status"], "failed")
+        self.assertEqual(queue.stats()["pending"], 0)
+        self.assertEqual(queue.stats()["running"], 0)
+        self.assertEqual(queue.stats()["total"], queue.stats()["failed"])
+        self.assert_consistent(queue)
+
 
 if __name__ == "__main__":
     unittest.main()

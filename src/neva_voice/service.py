@@ -104,7 +104,7 @@ class VoiceService:
                     return info["instance_id"], None
                 if state == DaemonState.FAILED:
                     raise RuntimeError(
-                        f"Daemon initialization failed. Check {self.log_path}"
+                        f"Daemon failed. Run neva-voice restart. Check {self.log_path}"
                     )
             self._pause(deadline)
 
@@ -216,6 +216,9 @@ class VoiceService:
             print("Neva is online.")
         else:
             print(f"Neva is {state.value}.")
+
+        if reason := response.get("failure_reason"):
+            print(f"Reason: {reason}")
 
         print()
         print(f"Pending:   {stats['pending']}")

@@ -201,10 +201,13 @@ def run_daemon(
         cleanup_stale_socket(socket_path)
         queue = TaskQueue()
         lifecycle = DaemonLifecycle(queue, instance_id)
-        worker = InferenceWorker(engine_factory, queue)
+        worker = InferenceWorker(
+            engine_factory, queue, on_failure=lifecycle.fail_worker
+        )
         socket_info = None
         worker_started = False
         initialization_reported = False
+        worker_exit_reported = False
 
         try:
             with VoiceServer(lifecycle, worker, socket_path) as server:
@@ -226,11 +229,19 @@ def run_daemon(
                             if lifecycle.state == DaemonState.READY:
                                 print("Neva is ready.", flush=True)
 
-                        if (
-                            lifecycle.state in (DaemonState.STOPPING, DaemonState.FAILED)
-                            and not worker.is_alive
-                        ):
-                            break
+                        if not worker.is_alive:
+                            if not worker_exit_reported:
+                                worker_exit_reported = True
+                                if worker.startup_error is None:
+                                    lifecycle.worker_exited()
+
+                            # Startup failures exit as before; runtime failures
+                            # retain the control plane until an explicit stop.
+                            if lifecycle.state == DaemonState.STOPPING or (
+                                lifecycle.state == DaemonState.FAILED
+                                and worker.startup_error is not None
+                            ):
+                                break
 
                         # Keep control IPC reachable throughout initialization and drain.
                         server.handle_request()

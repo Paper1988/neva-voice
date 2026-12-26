@@ -14,6 +14,7 @@ class DaemonLifecycle:
         self.queue = queue
         self.instance_id = instance_id or str(uuid4())
         self._state = DaemonState.STARTING
+        self._failure_reason: str | None = None
         self._lock = Lock()
 
     @property
@@ -27,6 +28,7 @@ class DaemonLifecycle:
                 "pid": os.getpid(),
                 "instance_id": self.instance_id,
                 "state": self._state.value,
+                "failure_reason": self._failure_reason,
             }
 
     def finish_initialization(self, error: BaseException | None) -> None:
@@ -37,7 +39,30 @@ class DaemonLifecycle:
                 self._state = DaemonState.READY
             else:
                 self.queue.close()
+                self._failure_reason = "Inference engine initialization failed."
                 self._state = DaemonState.FAILED
+
+    def _fail_worker_locked(self, reason: str) -> None:
+        if self._failure_reason is None:
+            self._failure_reason = reason
+        self.queue.abort(self._failure_reason)
+        if self._state != DaemonState.STOPPING:
+            self._state = DaemonState.FAILED
+
+    def fail_worker(self, reason: str) -> None:
+        """Atomically close admission and fail tasks when the worker exits abnormally."""
+        with self._lock:
+            self._fail_worker_locked(reason)
+
+    def worker_exited(self) -> None:
+        """Fallback when the control loop observes a dead worker."""
+        with self._lock:
+            if self._state in (DaemonState.STARTING, DaemonState.READY):
+                self._fail_worker_locked("Inference worker exited unexpectedly.")
+            elif self._state == DaemonState.STOPPING:
+                stats = self.queue.stats()
+                if stats["pending"] or stats["running"]:
+                    self._fail_worker_locked("Inference worker exited during shutdown.")
 
     def stop(self, instance_id: str | None = None) -> None:
         with self._lock:

@@ -12,7 +12,7 @@ from unittest.mock import Mock
 
 from neva_voice.lifecycle import DaemonLifecycle
 from neva_voice.lock import DaemonLock, LockBusyError
-from neva_voice.protocol import DaemonState, ErrorCode, ProtocolError
+from neva_voice.protocol import Action, DaemonState, ErrorCode, ProtocolError
 from neva_voice.runtime import cleanup_stale_socket
 from neva_voice.service import VoiceService
 from neva_voice.task_queue import TaskQueue
@@ -264,6 +264,10 @@ class Engine:
     def generate(self, text, output, instruct=None):
         (root / 'generating').touch()
         wait_for(root / 'generate-gate')
+        if text == 'fatal':
+            raise SystemExit('mock fatal worker exit')
+        if text == 'recoverable':
+            raise RuntimeError('mock recoverable task error')
         output.write_bytes(b'mock wav')
         return output
 main(Engine)
@@ -415,6 +419,108 @@ class LifecycleIPCTests(unittest.TestCase):
         self.service.stop(timeout=5)
         self.assertFalse(self.service.socket_path.exists())
         eventually(lambda: all(p.poll() is not None for p in self.service.processes))
+
+    def test_recoverable_failure_keeps_daemon_ready(self):
+        self.init_gate.touch()
+        self.generate_gate.touch()
+        self.service.start(timeout=5)
+        instance = self.client.lifecycle()["instance_id"]
+        failed = self.client.submit("recoverable", self.root / "failed.wav")
+        following = self.client.submit("normal", self.root / "success.wav")
+        failure = self.client.wait(failed["id"], timeout=3)
+        self.assertEqual(failure["status"], "failed")
+        self.assertEqual(failure["error"], "mock recoverable task error")
+        self.assertEqual(self.client.wait(following["id"], timeout=3)["status"], "completed")
+        self.assertEqual(self.client.lifecycle()["state"], "ready")
+        self.assertEqual(self.client.lifecycle()["instance_id"], instance)
+
+    def test_runtime_failure_retains_diagnostics_until_restart(self):
+        self.init_gate.touch()
+        self.service.start(timeout=5)
+        old_instance = self.client.lifecycle()["instance_id"]
+        running = self.client.submit("fatal", self.root / "fatal.wav")
+        eventually(lambda: (self.root / "generating").exists())
+        pending = self.client.submit("normal", self.root / "pending.wav")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(self.client.wait, task["id"], 4)
+                for task in (running, pending)
+            ]
+            self.generate_gate.touch()
+            for future in futures:
+                self.assertEqual(future.result(timeout=5)["status"], "failed")
+
+        eventually(lambda: not self.client.status(timeout=1)["worker_alive"])
+        info = self.client.status(timeout=1)
+        self.assertEqual(info["state"], "failed")
+        self.assertIn("SystemExit", info["failure_reason"])
+        self.assertEqual(info["stats"]["failed"], 2)
+        self.assertEqual(info["stats"]["pending"], 0)
+        self.assertEqual(info["stats"]["running"], 0)
+        self.assertTrue(self.client.ping())
+        self.assertEqual(self.client.get(running["id"])["status"], "failed")
+        self.assertFalse(self.client.cancel(pending["id"]))
+
+        with self.assertRaises(ProtocolError) as error:
+            self.client.submit("late", self.root / "late.wav")
+        self.assertEqual(error.exception.code, ErrorCode.SERVICE_NOT_READY)
+        with self.assertRaises(ProtocolError) as error:
+            self.client.request(
+                Action.GENERATE, timeout=2.0, text="late",
+                output=str(self.root / "late.wav"), instruct=None,
+            )
+        self.assertEqual(error.exception.code, ErrorCode.SERVICE_NOT_READY)
+        with self.assertRaisesRegex(RuntimeError, "Daemon failed"):
+            self.service.start(timeout=3)
+        self.assertEqual(len(self.service.processes), 1)
+        self.assertIsNone(self.service.processes[0].poll())
+
+        self.service.restart()
+        self.assertNotEqual(self.client.lifecycle()["instance_id"], old_instance)
+        with self.assertRaises(ProtocolError) as error:
+            self.client.get(running["id"])
+        self.assertEqual(error.exception.code, ErrorCode.TASK_NOT_FOUND)
+        task = self.client.submit("normal", self.root / "recovered.wav")
+        self.assertEqual(self.client.wait(task["id"], timeout=3)["status"], "completed")
+
+    def test_synchronous_generate_gets_structured_failure(self):
+        self.init_gate.touch()
+        self.service.start(timeout=5)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(
+                self.client.request,
+                Action.GENERATE,
+                timeout=5.0,
+                text="fatal",
+                output=str(self.root / "fatal.wav"),
+                instruct=None,
+            )
+            try:
+                eventually(lambda: (self.root / "generating").exists())
+            finally:
+                self.generate_gate.touch()
+            with self.assertRaises(ProtocolError) as error:
+                future.result(timeout=6)
+            self.assertEqual(error.exception.code, ErrorCode.GENERATION_FAILED)
+        self.assertEqual(self.client.lifecycle()["state"], "failed")
+
+    def test_fatal_worker_exit_during_drain_does_not_hang_stop(self):
+        self.init_gate.touch()
+        self.service.start(timeout=5)
+        self.client.submit("fatal", self.root / "fatal.wav")
+        eventually(lambda: (self.root / "generating").exists())
+        self.client.submit("normal", self.root / "pending.wav")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            stop = pool.submit(self.service.stop, 5)
+            try:
+                eventually(lambda: self.client.lifecycle()["state"] == "stopping")
+            finally:
+                self.generate_gate.touch()
+            stop.result(timeout=6)
+        self.assertFalse(self.service.socket_path.exists())
+        self.assertFalse((self.root / "pending.wav").exists())
+        eventually(lambda: self.service.processes[0].poll() is not None)
 
 
 if __name__ == "__main__":
