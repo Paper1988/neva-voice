@@ -1,7 +1,8 @@
-from time import perf_counter
 from pathlib import Path
-from mlx_audio.tts.generate import generate_audio, load_model
+from time import perf_counter
+
 import mlx.core as mx
+from mlx_audio.tts.generate import generate_audio, load_model
 
 MODEL = "mlx-community/Irodori-TTS-v5-Small-fp16"
 ROOT = Path(__file__).resolve().parents[1]

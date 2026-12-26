@@ -1,7 +1,7 @@
 [project]
 name = "neva-voice"
-version = "0.3.0"
-description = "A persistent local Japanese voice synthesis service for Shirase Neva."
+version = "0.4.0"
+description = "A persistent asynchronous local Japanese voice synthesis service for Shirase Neva."
 readme = "README.md"
 authors = [
     { name = "Paper", email = "69043851+Paper1988@users.noreply.github.com" }
@@ -24,4 +24,19 @@ mlx-audio = { git = "https://github.com/Neywa-Labs/mlx-audio.git", rev = "6e451d
 [dependency-groups]
 dev = [
     "psutil>=7.2.2",
+    "pyright>=1.1.414",
+    "ruff>=0.17.8",
 ]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 88
+
+[tool.ruff.format]
+indent-style = "space"
+quote-style = "double"
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"

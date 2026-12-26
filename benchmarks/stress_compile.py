@@ -1,5 +1,5 @@
-import random
 import os
+import random
 from statistics import mean, median
 from time import perf_counter
 
@@ -7,7 +7,6 @@ import mlx.core as mx
 import psutil
 
 from neva_voice.engine import VoiceEngine
-
 
 engine = VoiceEngine(compile_velocity=False, cache_limit=None)
 dit = engine.model.model
@@ -129,12 +128,9 @@ try:
     print("\n=== Memory Trend ===")
 
     for i in range(0, RUNS, 10):
-        batch = rss_history[i:i + 10]
+        batch = rss_history[i : i + 10]
 
-        print(
-            f"Runs {i + 1:03}-{i + len(batch):03}: "
-            f"{mean(batch):.3f} GB"
-        )
+        print(f"Runs {i + 1:03}-{i + len(batch):03}: {mean(batch):.3f} GB")
 
 finally:
     dit.velocity = original_velocity

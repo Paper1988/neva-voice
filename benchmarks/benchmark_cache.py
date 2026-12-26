@@ -1,7 +1,7 @@
 from pathlib import Path
 from statistics import mean, median
-from time import perf_counter
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
 from neva_voice.engine import VoiceEngine
 

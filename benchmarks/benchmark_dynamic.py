@@ -4,10 +4,9 @@ from time import perf_counter
 
 import mlx.core as mx
 import numpy as np
-
 from mlx_audio.audio_io import write
-from neva_voice.engine import VoiceEngine
 
+from neva_voice.engine import VoiceEngine
 
 engine = VoiceEngine(compile_velocity=False, cache_limit=None)
 dit = engine.model.model
@@ -47,8 +46,7 @@ CASES = [
     ),
     (
         "long",
-        "今日は雨が降ってるから、"
-        "家でゆっくり音楽でも聴こうかな。",
+        "今日は雨が降ってるから、家でゆっくり音楽でも聴こうかな。",
         None,
     ),
     (
@@ -110,9 +108,7 @@ try:
             modes.reverse()
 
         for mode, velocity in modes:
-            elapsed, audio, sr, peak = generate(
-                velocity, text, instruct
-            )
+            elapsed, audio, sr, peak = generate(velocity, text, instruct)
 
             results[mode] = (elapsed, audio)
 
@@ -148,10 +144,7 @@ try:
     print("\n=== Overall ===")
     print(f"Baseline: {mean(baseline_times):.3f}s")
     print(f"Compiled: {mean(compiled_times):.3f}s")
-    print(
-        f"Reduction: "
-        f"{(1 - mean(compiled_times) / mean(baseline_times)) * 100:.2f}%"
-    )
+    print(f"Reduction: {(1 - mean(compiled_times) / mean(baseline_times)) * 100:.2f}%")
 
 finally:
     dit.velocity = original_velocity
