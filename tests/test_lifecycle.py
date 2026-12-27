@@ -1,3 +1,4 @@
+import json
 import signal
 import socket
 import subprocess
@@ -16,6 +17,7 @@ from neva_voice.protocol import Action, DaemonState, ErrorCode, ProtocolError
 from neva_voice.runtime import cleanup_stale_socket
 from neva_voice.service import VoiceService
 from neva_voice.task_queue import TaskQueue
+from neva_voice.temporary_audio import temporary_root
 from neva_voice.worker import InferenceWorker
 
 
@@ -521,6 +523,97 @@ class LifecycleIPCTests(unittest.TestCase):
         self.assertFalse(self.service.socket_path.exists())
         self.assertFalse((self.root / "pending.wav").exists())
         eventually(lambda: self.service.processes[0].poll() is not None)
+
+    def test_temporary_audio_release_and_persistent_output(self):
+        self.init_gate.touch()
+        self.generate_gate.touch()
+        self.service.start(timeout=5)
+        artifact_id, output = self.client.generate_temp("hello", timeout=3)
+        self.assertEqual(output.read_bytes(), b"mock wav")
+        permanent = self.root / "permanent.wav"
+        permanent.write_bytes(output.read_bytes())
+        self.client.release_temp(artifact_id)
+        self.client.release_temp(artifact_id)
+        eventually(lambda: not output.parent.exists())
+        self.assertEqual(permanent.read_bytes(), b"mock wav")
+
+        with self.assertRaises(ProtocolError) as error:
+            self.client.submit("hello", temporary_root(self.service.socket_path) / "user.wav")
+        self.assertEqual(error.exception.code, ErrorCode.INVALID_REQUEST)
+        self.assertEqual(permanent.read_bytes(), b"mock wav")
+
+    def test_temporary_audio_timeout_does_not_remove_running_output(self):
+        self.init_gate.touch()
+        self.service.start(timeout=5)
+        root = temporary_root(self.service.socket_path)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.client.generate_temp, "hello", timeout=0.5)
+            try:
+                eventually(lambda: (self.root / "generating").exists())
+                with self.assertRaises(ProtocolError) as error:
+                    future.result(timeout=3)
+                self.assertEqual(error.exception.code, ErrorCode.TIMEOUT)
+                directories = list(root.iterdir())
+                self.assertEqual(len(directories), 1)
+                self.assertTrue(directories[0].is_dir())
+            finally:
+                self.generate_gate.touch()
+            eventually(lambda: not list(root.iterdir()))
+
+    def test_temporary_audio_client_disconnect_reclaims_output(self):
+        self.init_gate.touch()
+        self.service.start(timeout=5)
+        root = temporary_root(self.service.socket_path)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(str(self.service.socket_path))
+            message = {
+                "action": Action.GENERATE_TEMP,
+                "text": "hello",
+                "wait_timeout": 5,
+            }
+            sock.sendall((json.dumps(message) + "\n").encode("utf-8"))
+            eventually(lambda: (self.root / "generating").exists())
+            # Close the read side before allowing the daemon to reply.
+            sock.shutdown(socket.SHUT_RDWR)
+        self.assertEqual(len(list(root.iterdir())), 1)
+        self.generate_gate.touch()
+        eventually(lambda: not list(root.iterdir()))
+
+    def test_temporary_audio_recovers_after_daemon_crash(self):
+        self.init_gate.touch()
+        self.generate_gate.touch()
+        self.service.start(timeout=5)
+        _, output = self.client.generate_temp("hello", timeout=3)
+        permanent = self.root / "permanent.wav"
+        permanent.write_bytes(output.read_bytes())
+        process = self.service.processes[-1]
+        process.kill()
+        process.wait(timeout=5)
+        self.assertTrue(output.exists())
+        self.service.restart()
+        self.assertFalse(output.parent.exists())
+        self.assertEqual(permanent.read_bytes(), b"mock wav")
+
+    def test_temporary_audio_worker_failure_is_reclaimed(self):
+        self.init_gate.touch()
+        self.generate_gate.touch()
+        self.service.start(timeout=5)
+        with self.assertRaises(ProtocolError) as error:
+            self.client.generate_temp("fatal", timeout=3)
+        self.assertEqual(error.exception.code, ErrorCode.GENERATION_FAILED)
+        self.assertEqual(self.client.lifecycle()["state"], "failed")
+        root = temporary_root(self.service.socket_path)
+        eventually(lambda: not list(root.iterdir()))
+
+    def test_temporary_audio_stop_cleans_unreleased_output(self):
+        self.init_gate.touch()
+        self.generate_gate.touch()
+        self.service.start(timeout=5)
+        _, output = self.client.generate_temp("hello", timeout=3)
+        self.assertTrue(output.exists())
+        self.service.stop(timeout=5)
+        self.assertFalse(output.parent.exists())
+
 
 
 if __name__ == "__main__":

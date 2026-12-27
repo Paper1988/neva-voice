@@ -4,6 +4,7 @@ import logging
 import socketserver
 from collections.abc import Callable
 from pathlib import Path
+from time import monotonic
 
 from .lifecycle import DaemonLifecycle
 from .lock import DaemonLock
@@ -19,6 +20,13 @@ from .protocol import (
 )
 from .runtime import cleanup_stale_socket, unlink_owned_socket
 from .task_queue import TaskNotFoundError, TaskQueue
+from .temporary_audio import (
+    TEMP_AUDIO_SWEEP_INTERVAL,
+    TemporaryAudioStore,
+    generate_temporary,
+    temporary_root,
+    validate_persistent_output,
+)
 from .worker import InferenceWorker, SpeechEngine
 
 logger = logging.getLogger(__name__)
@@ -67,7 +75,10 @@ class RequestHandler(socketserver.StreamRequestHandler):
         try:
             self.wfile.write((json.dumps(response) + "\n").encode("utf-8"))
         except OSError:
-            pass
+            # A lost reply cannot leave a permanent artifact. If the complete
+            # reply was buffered but never read, the TTL provides the fallback.
+            if isinstance(self.server, VoiceServer) and "artifact_id" in response:
+                self.server.temporary_audio.release(response["artifact_id"])
 
     def dispatch(self, request: dict) -> dict:
         server = self.server
@@ -96,7 +107,9 @@ class RequestHandler(socketserver.StreamRequestHandler):
             case Action.SUBMIT:
                 task = server.lifecycle.submit(
                     text=request["text"],
-                    output=Path(request["output"]),
+                    output=validate_persistent_output(
+                        Path(request["output"]), server.temporary_audio.root
+                    ),
                     instruct=request["instruct"],
                 )
 
@@ -131,7 +144,9 @@ class RequestHandler(socketserver.StreamRequestHandler):
             case Action.GENERATE:
                 task = server.lifecycle.submit(
                     text=request["text"],
-                    output=Path(request["output"]),
+                    output=validate_persistent_output(
+                        Path(request["output"]), server.temporary_audio.root
+                    ),
                     instruct=request["instruct"],
                 )
 
@@ -150,6 +165,19 @@ class RequestHandler(socketserver.StreamRequestHandler):
                     "success": True,
                     "output": result["output"],
                 }
+
+            case Action.GENERATE_TEMP:
+                return generate_temporary(
+                    server.lifecycle,
+                    server.temporary_audio,
+                    request["text"],
+                    request["instruct"],
+                    request["wait_timeout"],
+                )
+
+            case Action.RELEASE_TEMP:
+                server.temporary_audio.release(request["artifact_id"])
+                return {"success": True}
 
             case Action.SHUTDOWN:
                 server.lifecycle.stop(request.get("instance_id"))
@@ -174,10 +202,12 @@ class VoiceServer(
         lifecycle: DaemonLifecycle,
         worker: InferenceWorker,
         socket_path: Path,
+        temporary_audio: TemporaryAudioStore,
     ) -> None:
         self.lifecycle = lifecycle
         self.queue = lifecycle.queue
         self.worker = worker
+        self.temporary_audio = temporary_audio
         self.timeout = 0.1
 
         super().__init__(str(socket_path), RequestHandler, bind_and_activate=False)
@@ -199,6 +229,7 @@ def run_daemon(
 ) -> None:
     with DaemonLock(socket_path.parent / "daemon.lock", inherited_fd=inherited_fd):
         cleanup_stale_socket(socket_path)
+        temporary_audio = TemporaryAudioStore(temporary_root(socket_path))
         queue = TaskQueue()
         lifecycle = DaemonLifecycle(queue, instance_id)
         worker = InferenceWorker(
@@ -208,9 +239,10 @@ def run_daemon(
         worker_started = False
         initialization_reported = False
         worker_exit_reported = False
+        next_sweep = monotonic()
 
         try:
-            with VoiceServer(lifecycle, worker, socket_path) as server:
+            with VoiceServer(lifecycle, worker, socket_path, temporary_audio) as server:
                 server.server_bind()
                 socket_info = socket_path.lstat()
                 socket_path.chmod(0o600)
@@ -243,6 +275,11 @@ def run_daemon(
                             ):
                                 break
 
+                        now = monotonic()
+                        if now >= next_sweep:
+                            temporary_audio.sweep(now=now)
+                            next_sweep = now + TEMP_AUDIO_SWEEP_INTERVAL
+
                         # Keep control IPC reachable throughout initialization and drain.
                         server.handle_request()
                 except KeyboardInterrupt:
@@ -263,8 +300,11 @@ def run_daemon(
         finally:
             if worker_started:
                 worker.stop()
-            if socket_info is not None:
-                unlink_owned_socket(socket_path, socket_info)
+            try:
+                temporary_audio.close()
+            finally:
+                if socket_info is not None:
+                    unlink_owned_socket(socket_path, socket_info)
 
 
 def main(engine_factory: Callable[[], SpeechEngine] = create_engine) -> None:

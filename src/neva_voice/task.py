@@ -1,7 +1,8 @@
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from time import time
+from threading import Event
+from time import monotonic, time
 from uuid import uuid4
 
 
@@ -70,3 +71,17 @@ TERMINAL_STATUSES = frozenset(
         TaskStatus.CANCELLED,
     }
 )
+
+
+@dataclass(slots=True)
+class TerminalReceipt:
+    """A task's terminal state, retained independently of task history."""
+
+    status: TaskStatus | None = field(default=None, init=False)
+    finished_at: float = field(default=0.0, init=False)
+    finished: Event = field(default_factory=Event, init=False)
+
+    def mark(self, status: TaskStatus) -> None:
+        self.status = status
+        self.finished_at = monotonic()
+        self.finished.set()

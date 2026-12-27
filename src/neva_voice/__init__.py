@@ -3,6 +3,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from .client import DaemonOfflineError, VoiceClient
@@ -12,6 +13,7 @@ from .protocol import (
     ProtocolError,
 )
 from .service import VoiceService
+from .temporary_audio import temporary_root, validate_persistent_output
 
 
 def read_text(args: argparse.Namespace) -> str:
@@ -53,12 +55,23 @@ def speak(args: argparse.Namespace) -> None:
 
     client = VoiceClient()
 
-    with tempfile.TemporaryDirectory(prefix="neva-") as tmp:
-        output = client.generate(
-            text=text,
-            output=Path(tmp) / "neva.wav",
-            instruct=args.instruct,
+    if destination is not None:
+        destination = validate_persistent_output(
+            destination, temporary_root(client.socket_path)
         )
+
+    with tempfile.TemporaryDirectory(prefix="neva-") as tmp:
+        artifact_id, source = client.generate_temp(text=text, instruct=args.instruct)
+        output = Path(tmp) / "neva.wav"
+        try:
+            # Once opened, the descriptor remains readable even if the daemon
+            # cleans up its pathname on shutdown or expiry (POSIX).
+            with source.open("rb") as reader, output.open("wb") as writer:
+                shutil.copyfileobj(reader, writer)
+        finally:
+            # The daemon's TTL or next startup is the cleanup fallback.
+            with suppress(OSError, ProtocolError):
+                client.release_temp(artifact_id)
 
         if destination is not None:
             destination.parent.mkdir(

@@ -10,8 +10,10 @@ from .protocol import (
     DaemonState,
     ErrorCode,
     ProtocolError,
+    is_artifact_id,
     validate_timeout,
 )
+from .temporary_audio import DIRECTORY_PREFIX, temporary_root
 
 SOCKET_PATH = Path.home() / ".neva-voice" / "daemon.sock"
 
@@ -181,6 +183,46 @@ class VoiceClient:
         )
 
         return Path(response["output"])
+
+    def generate_temp(
+        self,
+        text: str,
+        instruct: str | None = None,
+        *,
+        timeout: float = DEFAULT_WAIT_TIMEOUT,
+    ) -> tuple[str, Path]:
+        timeout = validate_timeout(timeout)
+        response = self.request(
+            Action.GENERATE_TEMP,
+            timeout=timeout + RESPONSE_TIMEOUT_MARGIN,
+            text=text,
+            instruct=instruct,
+            wait_timeout=timeout,
+        )
+        artifact_id = response.get("artifact_id")
+        output = response.get("output")
+        if (
+            not isinstance(artifact_id, str)
+            or not is_artifact_id(artifact_id)
+            or not isinstance(output, str)
+        ):
+            raise ProtocolError(
+                ErrorCode.INTERNAL_ERROR, "Invalid temporary audio reply."
+            )
+        expected = (
+            temporary_root(self.socket_path)
+            / f"{DIRECTORY_PREFIX}{artifact_id}"
+            / "neva.wav"
+        ).resolve()
+        path = Path(output)
+        if not path.is_absolute() or path.resolve() != expected:
+            raise ProtocolError(
+                ErrorCode.INTERNAL_ERROR, "Invalid temporary audio path."
+            )
+        return artifact_id, path
+
+    def release_temp(self, artifact_id: str) -> None:
+        self.request(Action.RELEASE_TEMP, timeout=1.0, artifact_id=artifact_id)
 
     def status(self, timeout: float = DEFAULT_WAIT_TIMEOUT) -> dict[str, Any]:
         return self.request(Action.STATUS, timeout=timeout)

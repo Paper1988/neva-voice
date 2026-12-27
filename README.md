@@ -103,6 +103,27 @@ Status and lifecycle responses include a `failure_reason` field (null when
 no daemon failure has been recorded). Initialization failures still exit and
 clean up automatically. Task history is not persisted across restarts.
 
+The `speak` command generates audio in daemon-owned temporary storage
+(`~/.neva-voice/temporary-audio/`), then copies the result into a private
+CLI-owned temporary file before playback or export. The public
+`VoiceClient.generate_temp()` returns an artifact ID and path; call
+`release_temp(artifact_id)` after copying/consuming it. Release is idempotent.
+Unreleased successful artifacts expire 300 seconds after task completion;
+failed tasks and abandoned waits are cleaned after their terminal state.
+The daemon checks for eligible cleanup once per second. A client timeout
+does not cancel inference, and no active artifact is deleted by the sweep.
+Graceful shutdown removes managed artifacts after writers and handlers
+finish; startup recovers marked remnants of an abnormal exit. If shutdown
+or expiry removes a result before the client opens it, the client must
+request generation again. An already-open file can still be copied. A hard
+kill of the CLI can leave its private playback copy for operating-system
+temporary-directory cleanup; the daemon-owned inference artifact is still
+reclaimed by the daemon.
+
+The temporary directory is reserved for daemon artifacts. Explicit user
+output paths outside it are not cleaned by the daemon. This does not
+provide atomic output or overwrite guarantees.
+
 ### Speech Generation
 
 Generate and play speech:
@@ -375,6 +396,13 @@ Run worker failure unit tests:
 ```bash
 uv run python -m unittest discover \
     -s tests -p "test_worker_failure.py" -v
+```
+
+Run temporary audio ownership unit tests:
+
+```bash
+uv run python -m unittest discover \
+    -s tests -p "test_temporary_audio.py" -v
 ```
 
 Run daemon lifecycle tests:

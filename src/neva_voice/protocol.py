@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,8 @@ class Action(StrEnum):
     WAIT = "wait"
     CANCEL = "cancel"
     GENERATE = "generate"
+    GENERATE_TEMP = "generate_temp"
+    RELEASE_TEMP = "release_temp"
     SHUTDOWN = "shutdown"
 
 
@@ -88,6 +91,10 @@ def validate_string(
     return value
 
 
+def is_artifact_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
+
+
 def validate_timeout(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise invalid_request("'wait_timeout' must be a number.")
@@ -129,25 +136,30 @@ def validate_request(
     }
 
     match action:
-        case Action.SUBMIT | Action.GENERATE:
+        case Action.SUBMIT | Action.GENERATE | Action.GENERATE_TEMP:
             validated["text"] = validate_string(
                 request.get("text"),
                 "text",
                 max_length=MAX_TEXT_LENGTH,
             )
 
-            output = validate_string(
-                request.get("output"),
-                "output",
-            )
+            if action == Action.GENERATE_TEMP:
+                validated["wait_timeout"] = validate_timeout(
+                    request.get("wait_timeout", DEFAULT_WAIT_TIMEOUT)
+                )
+            else:
+                output = validate_string(
+                    request.get("output"),
+                    "output",
+                )
 
-            if "\x00" in output:
-                raise invalid_request("'output' contains a null character.")
+                if "\x00" in output:
+                    raise invalid_request("'output' contains a null character.")
 
-            if Path(output).suffix.lower() != ".wav":
-                raise invalid_request("Output must be a WAV file.")
+                if Path(output).suffix.lower() != ".wav":
+                    raise invalid_request("Output must be a WAV file.")
 
-            validated["output"] = output
+                validated["output"] = output
 
             instruct = request.get("instruct")
 
@@ -159,6 +171,12 @@ def validate_request(
                 )
 
             validated["instruct"] = instruct
+
+        case Action.RELEASE_TEMP:
+            artifact_id = request.get("artifact_id")
+            if not is_artifact_id(artifact_id):
+                raise invalid_request("'artifact_id' must be a valid artifact ID.")
+            validated["artifact_id"] = artifact_id
 
         case Action.SHUTDOWN:
             instance_id = request.get("instance_id")

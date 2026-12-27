@@ -4,7 +4,7 @@ from threading import Condition
 from time import monotonic, time
 
 from .protocol import ErrorCode, ProtocolError
-from .task import TERMINAL_STATUSES, TaskStatus, VoiceTask
+from .task import TERMINAL_STATUSES, TaskStatus, TerminalReceipt, VoiceTask
 
 DEFAULT_MAX_PENDING = 128
 DEFAULT_MAX_HISTORY = 1000
@@ -36,6 +36,7 @@ class TaskQueue:
 
         self._tasks: dict[str, VoiceTask] = {}
         self._pending: deque[str] = deque()
+        self._receipts: dict[str, TerminalReceipt] = {}
         self._history: deque[tuple[str, float]] = deque()
 
         self._condition = Condition()
@@ -94,6 +95,10 @@ class TaskQueue:
             case TaskStatus.CANCELLED:
                 self._cancelled += 1
 
+        receipt = self._receipts.pop(task.id, None)
+        if receipt is not None:
+            receipt.mark(status)
+
         self._history.append((task.id, monotonic()))
 
         self._prune_history()
@@ -104,6 +109,8 @@ class TaskQueue:
         text: str,
         output: Path,
         instruct: str | None = None,
+        *,
+        receipt: TerminalReceipt | None = None,
     ) -> dict:
         if not text.strip():
             raise ValueError("Text cannot be empty.")
@@ -135,6 +142,8 @@ class TaskQueue:
             )
 
             self._tasks[task.id] = task
+            if receipt is not None:
+                self._receipts[task.id] = receipt
             self._pending.append(task.id)
             self._total += 1
 

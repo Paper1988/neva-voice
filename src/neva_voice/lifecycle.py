@@ -6,6 +6,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .protocol import DaemonState, ErrorCode, ProtocolError
+from .task import TerminalReceipt
 from .task_queue import TaskQueue
 
 
@@ -73,7 +74,14 @@ class DaemonLifecycle:
             self.queue.close()
             self._state = DaemonState.STOPPING
 
-    def submit(self, text: str, output: Path, instruct: str | None) -> dict:
+    def submit(
+        self,
+        text: str,
+        output: Path,
+        instruct: str | None,
+        *,
+        receipt: TerminalReceipt | None = None,
+    ) -> dict:
         with self._lock:
             if self._state != DaemonState.READY:
                 raise ProtocolError(
@@ -81,4 +89,6 @@ class DaemonLifecycle:
                     f"Daemon is {self._state.value}.",
                 )
             # Serialize admission with stop; never hold this lock during inference.
-            return self.queue.submit(text=text, output=output, instruct=instruct)
+            return self.queue.submit(
+                text=text, output=output, instruct=instruct, receipt=receipt
+            )
